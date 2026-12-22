@@ -1,0 +1,47 @@
+name: Verify published website
+on:
+  push:
+    branches: [verify-image]
+permissions:
+  contents: read
+jobs:
+  smoke-test:
+    runs-on: ubuntu-latest
+    env:
+      IMAGE: hassanzubair/static-web
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v1.0.0
+          persist-credentials: false
+      - name: Check the release source
+        run: |
+          git log --oneline -1
+          npx --yes htmlhint "*.html"
+          node --test script.test.js
+      - name: Build and tag the local image
+        run: |
+          docker build -t static-web .
+          docker tag static-web static-web:$(git rev-parse --short HEAD)
+          docker tag static-web static-web:v1.0.0
+          docker images static-web
+      - name: Compare all three Docker Hub tags
+        run: |
+          for tag in latest $(git rev-parse HEAD) v1.0.0; do
+            docker pull --quiet "$IMAGE:$tag"
+            docker inspect --format '{{.Id}}' "$IMAGE:$tag" | tee -a "$RUNNER_TEMP/image-ids"
+          done
+          test "$(sort -u "$RUNNER_TEMP/image-ids" | wc -l)" -eq 1
+      - name: Serve the local build and the pulled image
+        run: |
+          trap 'docker rm -f web-test from-hub' EXIT
+          docker run -d -p 127.0.0.1:8080:80 --name web-test static-web
+          docker run -d -p 127.0.0.1:8081:80 --name from-hub "$IMAGE:latest"
+          for port in 8080 8081; do
+            for file in index.html style.css script.js; do
+              url="http://localhost:$port/$file"
+              curl --retry 5 --retry-connrefused --silent --show-error --fail "$url" -o "$RUNNER_TEMP/$file"
+              cmp "$file" "$RUNNER_TEMP/$file"
+              echo "$url matches v1.0.0"
+            done
+          done
